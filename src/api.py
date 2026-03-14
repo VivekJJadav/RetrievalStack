@@ -1,14 +1,20 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from retriever import Retriever
 from generator import Generator
+from ingest import ingest_pdf
 import time
+import os
+import shutil
 
 app = FastAPI()
 
 retriever = Retriever()
 generator = Generator()
+
+DATA_DIR = "../data/papers"
+os.makedirs(DATA_DIR, exist_ok=True)
 
 
 class QueryRequest(BaseModel):
@@ -22,7 +28,7 @@ def root():
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>RL Research Paper Assistant</title>
+    <title>Document QA Assistant</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -79,7 +85,7 @@ def root():
         /* Header */
         .header {
             text-align: center;
-            padding: 3rem 0 2rem;
+            padding: 2rem 0 1.5rem;
         }
 
         .header-icon {
@@ -143,9 +149,79 @@ def root():
             50% { opacity: 0.4; }
         }
 
+        /* Upload Area */
+        .upload-area {
+            margin-top: 1.5rem;
+            background: var(--bg-card);
+            border: 2px dashed rgba(255, 255, 255, 0.15);
+            border-radius: 16px;
+            padding: 2rem;
+            text-align: center;
+            transition: all 0.3s ease;
+            position: relative;
+            overflow: hidden;
+            cursor: pointer;
+        }
+
+        .upload-area:hover, .upload-area.dragover {
+            border-color: var(--accent);
+            background: var(--bg-card-hover);
+            box-shadow: 0 0 20px var(--accent-glow);
+        }
+
+        .upload-icon {
+            font-size: 2rem;
+            margin-bottom: 0.5rem;
+            color: var(--accent);
+        }
+
+        .upload-text {
+            color: var(--text-primary);
+            font-size: 0.95rem;
+            font-weight: 500;
+            margin-bottom: 0.25rem;
+        }
+
+        .upload-subtext {
+            color: var(--text-secondary);
+            font-size: 0.75rem;
+        }
+
+        .upload-input {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            opacity: 0;
+            cursor: pointer;
+        }
+
+        .upload-progress {
+            display: none;
+            margin-top: 1rem;
+        }
+
+        .progress-bar-bg {
+            height: 6px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 3px;
+            overflow: hidden;
+            margin-bottom: 0.5rem;
+        }
+
+        .progress-bar-fill {
+            height: 100%;
+            width: 0%;
+            background: var(--accent);
+            transition: width 0.3s ease;
+        }
+
+        .progress-text {
+            font-size: 0.75rem;
+            color: var(--text-secondary);
+        }
+
         /* Input Area */
         .input-area {
-            margin-top: 1rem;
+            margin-top: 1.5rem;
             position: relative;
         }
 
@@ -254,6 +330,7 @@ def root():
 
         .message-label.user { color: var(--accent); }
         .message-label.assistant { color: var(--success); }
+        .message-label.system { color: #3b82f6; }
 
         .message-bubble {
             background: var(--bg-card);
@@ -268,6 +345,12 @@ def root():
         .message-bubble.user {
             background: rgba(139, 92, 246, 0.06);
             border-color: rgba(139, 92, 246, 0.1);
+        }
+
+        .message-bubble.system {
+            background: rgba(59, 130, 246, 0.06);
+            border-color: rgba(59, 130, 246, 0.15);
+            font-style: italic;
         }
 
         .message-meta {
@@ -308,34 +391,6 @@ def root():
             40% { transform: scale(1); opacity: 1; }
         }
 
-        /* Example Chips */
-        .examples {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.5rem;
-            justify-content: center;
-            margin-top: 1.5rem;
-        }
-
-        .chip {
-            padding: 0.5rem 1rem;
-            background: var(--bg-card);
-            border: 1px solid var(--border);
-            border-radius: 100px;
-            color: var(--text-secondary);
-            font-size: 0.78rem;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            white-space: nowrap;
-        }
-
-        .chip:hover {
-            border-color: rgba(139, 92, 246, 0.3);
-            color: var(--text-primary);
-            background: var(--bg-card-hover);
-            transform: translateY(-1px);
-        }
-
         /* Error */
         .error-msg {
             background: rgba(239, 68, 68, 0.08);
@@ -350,34 +405,41 @@ def root():
         @media (max-width: 600px) {
             .app { padding: 1rem; }
             .header h1 { font-size: 1.4rem; }
-            .examples { gap: 0.4rem; }
-            .chip { font-size: 0.72rem; padding: 0.4rem 0.8rem; }
         }
     </style>
 </head>
 <body>
     <div class="app">
         <header class="header">
-            <div class="header-icon">📚</div>
-            <h1>RL Research Paper Assistant</h1>
-            <p>Ask questions about reinforcement learning research papers. Powered by local RAG with TinyLlama.</p>
-            <div class="status">
+            <div class="header-icon">📄</div>
+            <h1>Document QA Assistant</h1>
+            <p>Upload any PDF document and instantly ask questions about it. Powered by local RAG.</p>
+            <div class="status" id="statusBadge">
                 <div class="status-dot"></div>
                 System Ready
             </div>
         </header>
 
-        <div class="examples" id="examples">
-            <div class="chip" onclick="askExample(this)">What is PPO?</div>
-            <div class="chip" onclick="askExample(this)">Explain actor-critic methods</div>
-            <div class="chip" onclick="askExample(this)">How does AlphaGo work?</div>
-            <div class="chip" onclick="askExample(this)">What is reward shaping?</div>
+        <div class="upload-area" id="uploadArea">
+            <input type="file" id="fileInput" class="upload-input" accept=".pdf" />
+            <div id="uploadContent">
+                <div class="upload-icon">📁</div>
+                <div class="upload-text">Drag & drop a PDF here</div>
+                <div class="upload-subtext">or click to browse from your computer</div>
+            </div>
+            
+            <div class="upload-progress" id="uploadProgress">
+                <div class="progress-bar-bg">
+                    <div class="progress-bar-fill" id="progressBar"></div>
+                </div>
+                <div class="progress-text" id="progressText">Ingesting document... (this may take a minute)</div>
+            </div>
         </div>
 
         <div class="input-area">
             <div class="input-wrapper">
                 <textarea id="queryInput"
-                    placeholder="Ask a question about RL papers..."
+                    placeholder="Ask a question about the uploaded document..."
                     rows="1"
                     onkeydown="handleKey(event)"
                     oninput="autoResize(this)"
@@ -396,10 +458,111 @@ def root():
     </div>
 
     <script>
+        // Upload logic
+        const uploadArea = document.getElementById('uploadArea');
+        const fileInput = document.getElementById('fileInput');
+        const uploadContent = document.getElementById('uploadContent');
+        const uploadProgress = document.getElementById('uploadProgress');
+        const progressBar = document.getElementById('progressBar');
+        const progressText = document.getElementById('progressText');
+        
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            uploadArea.addEventListener(eventName, preventDefaults, false);
+        });
+
+        function preventDefaults(e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
+        ['dragenter', 'dragover'].forEach(eventName => {
+            uploadArea.addEventListener(eventName, () => uploadArea.classList.add('dragover'), false);
+        });
+
+        ['dragleave', 'drop'].forEach(eventName => {
+            uploadArea.addEventListener(eventName, () => uploadArea.classList.remove('dragover'), false);
+        });
+
+        uploadArea.addEventListener('drop', handleDrop, false);
+        fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+
+        function handleDrop(e) {
+            const dt = e.dataTransfer;
+            const files = dt.files;
+            handleFiles(files);
+        }
+
+        function handleFiles(files) {
+            if (files.length === 0) return;
+            const file = files[0];
+            
+            if (file.type !== "application/pdf") {
+                alert("Please upload a PDF file.");
+                return;
+            }
+            
+            uploadFile(file);
+        }
+
+        async function uploadFile(file) {
+            if (isLoading) return;
+            
+            isLoading = true;
+            fileInput.disabled = true;
+            uploadContent.style.display = 'none';
+            uploadProgress.style.display = 'block';
+            progressBar.style.width = '30%';
+            progressText.innerText = `Uploading and chunking ${file.name}...`;
+            
+            const formData = new FormData();
+            formData.append('file', file);
+
+            try {
+                // We don't have true upload progress from fetch, so we simulate progress
+                let progressInterval = setInterval(() => {
+                    let currentWidth = parseInt(progressBar.style.width) || 30;
+                    if (currentWidth < 90) progressBar.style.width = (currentWidth + 5) + '%';
+                }, 1000);
+
+                const res = await fetch('/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                clearInterval(progressInterval);
+                progressBar.style.width = '100%';
+
+                if (!res.ok) {
+                    const errorMsg = await res.text();
+                    throw new Error(errorMsg || `Server error (${res.status})`);
+                }
+
+                const data = await res.json();
+                
+                setTimeout(() => {
+                    uploadContent.style.display = 'block';
+                    uploadProgress.style.display = 'none';
+                    progressBar.style.width = '0%';
+                    fileInput.disabled = false;
+                    
+                    addMessage('system', `✅ Successfully ingested <strong>${file.name}</strong>.<br>Generated ${data.chunks_added} chunks. You can now ask questions about it!`);
+                    isLoading = false;
+                }, 500);
+
+            } catch (err) {
+                uploadContent.style.display = 'block';
+                uploadProgress.style.display = 'none';
+                fileInput.disabled = false;
+                isLoading = false;
+                addMessage('system', `❌ Upload failed: ${err.message}`);
+            }
+        }
+
+
+        // Chat logic
         const input = document.getElementById('queryInput');
         const sendBtn = document.getElementById('sendBtn');
         const messagesDiv = document.getElementById('messages');
-        const examplesDiv = document.getElementById('examples');
         let isLoading = false;
 
         function autoResize(el) {
@@ -414,12 +577,6 @@ def root():
             }
         }
 
-        function askExample(chip) {
-            input.value = chip.textContent;
-            autoResize(input);
-            sendQuery();
-        }
-
         function addMessage(role, content, meta) {
             const msg = document.createElement('div');
             msg.className = 'message';
@@ -431,11 +588,14 @@ def root():
                 </div>`;
             }
 
+            let headerHTML = '';
+            if (role === 'user') headerHTML = '<div class="message-label user">⬥ You</div>';
+            else if (role === 'assistant') headerHTML = '<div class="message-label assistant">⬥ Assistant</div>';
+            else if (role === 'system') headerHTML = '<div class="message-label system">⬥ System</div>';
+
             msg.innerHTML = `
-                <div class="message-label ${role}">
-                    ${role === 'user' ? '⬥ You' : '⬥ Assistant'}
-                </div>
-                <div class="message-bubble ${role}">${formatText(content)}</div>
+                ${headerHTML}
+                <div class="message-bubble ${role}">${role === 'system' ? content : formatText(content)}</div>
                 ${metaHtml}
             `;
             messagesDiv.appendChild(msg);
@@ -461,7 +621,7 @@ def root():
                     <div class="loading-dots">
                         <span></span><span></span><span></span>
                     </div>
-                    <span style="font-size:0.8rem;color:var(--text-muted);">Searching papers & generating answer...</span>
+                    <span style="font-size:0.8rem;color:var(--text-muted);">Searching index & generating answer...</span>
                 </div>
             `;
             messagesDiv.appendChild(msg);
@@ -479,7 +639,6 @@ def root():
 
             isLoading = true;
             sendBtn.disabled = true;
-            examplesDiv.style.display = 'none';
 
             addMessage('user', query);
             input.value = '';
@@ -524,6 +683,36 @@ def root():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.post("/upload")
+def upload_file(file: UploadFile = File(...)):
+    if not file.filename.endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported.")
+        
+    start = time.perf_counter()
+    file_path = os.path.join(DATA_DIR, file.filename)
+    
+    # Save uploaded file
+    with open(file_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+        
+    # Ingest it to update FAISS index and metadata
+    try:
+        chunks_added = ingest_pdf(file_path)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to ingest PDF: {str(e)}")
+        
+    # Reload the retriever to pick up the new index state
+    retriever.reload()
+    
+    latency = time.perf_counter() - start
+    return {
+        "status": "success",
+        "filename": file.filename,
+        "chunks_added": chunks_added,
+        "latency_seconds": round(latency, 2)
+    }
 
 
 @app.post("/ask")

@@ -137,48 +137,77 @@ def chunk_text(text, max_length=CHUNK_SIZE, overlap=CHUNK_OVERLAP,
     return chunks
 
 
-def main():
-    print("Loading embedding model...")
+def ingest_pdf(pdf_path, index_path=INDEX_PATH, meta_path=META_PATH):
+    """Dynamically ingest a single PDF and add it to the FAISS index."""
+    print(f"Loading embedding model for {pdf_path}...")
     embedder = SentenceTransformer("all-MiniLM-L6-v2")
 
-    all_chunks = []
-    metadata = []
+    filename = os.path.basename(pdf_path)
+    print(f"Reading {filename}...")
+    text = extract_text_from_pdf(pdf_path)
+    chunks = chunk_text(text)
 
-    print("Reading PDFs...")
+    if not chunks:
+        print("No usable text found in PDF.")
+        return 0
+
+    new_chunks = []
+    new_metadata = []
+
+    for chunk in chunks:
+        new_chunks.append(chunk)
+        new_metadata.append({
+            "source": filename,
+            "text": chunk
+        })
+
+    print(f"Extracted {len(new_chunks)} chunks. Generating embeddings...")
+    new_embeddings = embedder.encode(new_chunks, show_progress_bar=False)
+    new_embeddings = np.array(new_embeddings).astype("float32")
+
+    # Load existing or create new index
+    if os.path.exists(index_path):
+        print("Loading existing FAISS index...")
+        index = faiss.read_index(index_path)
+        with open(meta_path, "rb") as f:
+            metadata = pickle.load(f)
+    else:
+        print("Creating new FAISS index...")
+        dimension = new_embeddings.shape[1]
+        index = faiss.IndexFlatL2(dimension)
+        metadata = []
+
+    # Append new data
+    index.add(new_embeddings)
+    metadata.extend(new_metadata)
+
+    # Save back to disk
+    print("Saving updated index...")
+    os.makedirs(os.path.dirname(index_path), exist_ok=True)
+    faiss.write_index(index, index_path)
+
+    with open(meta_path, "wb") as f:
+        pickle.dump(metadata, f)
+
+    print(f"Successfully ingested {filename} ({len(new_chunks)} chunks appended).")
+    return len(new_chunks)
+
+
+def ingest_all():
+    """Bulk ingestion for initial setup."""
+    print("Starting bulk ingestion from data/papers/...")
+    total_chunks = 0
     for filename in os.listdir(DATA_DIR):
         if filename.endswith(".pdf"):
             pdf_path = os.path.join(DATA_DIR, filename)
-            text = extract_text_from_pdf(pdf_path)
-
-            chunks = chunk_text(text)
-
-            for chunk in chunks:
-                all_chunks.append(chunk)
-                metadata.append({
-                    "source": filename,
-                    "text": chunk
-                })
-
-    print(f"Total chunks: {len(all_chunks)}")
-
-    print("Generating embeddings...")
-    embeddings = embedder.encode(all_chunks, show_progress_bar=True)
-    embeddings = np.array(embeddings).astype("float32")
-
-    print("Building FAISS index...")
-    dimension = embeddings.shape[1]
-    index = faiss.IndexFlatL2(dimension)
-    index.add(embeddings)
-
-    print("Saving index...")
-    os.makedirs("../models", exist_ok=True)
-    faiss.write_index(index, INDEX_PATH)
-
-    with open(META_PATH, "wb") as f:
-        pickle.dump(metadata, f)
-
-    print("Done!")
+            chunks_added = ingest_pdf(pdf_path)
+            total_chunks += chunks_added
+    print(f"Bulk ingestion complete. Total chunks added: {total_chunks}")
 
 
 if __name__ == "__main__":
-    main()
+    # If index already exists, assume we don't want to re-ingest everything
+    if not os.path.exists(INDEX_PATH):
+        ingest_all()
+    else:
+        print("Index already exists. Use api.py to dynamically upload new PDFs.")

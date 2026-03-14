@@ -14,15 +14,18 @@ logger = get_logger("retriever")
 
 class Retriever:
     def __init__(self):
+        logger.info("Loading embedding model...")
+        self.embedder = SentenceTransformer("all-MiniLM-L6-v2")
+        self.reload()
+
+    def reload(self):
+        """Reload the FAISS index and metadata from disk to pick up new documents."""
         logger.info("Loading FAISS index...")
         self.index = faiss.read_index(INDEX_PATH)
 
         logger.info("Loading metadata...")
         with open(META_PATH, "rb") as f:
             self.metadata = pickle.load(f)
-
-        logger.info("Loading embedding model...")
-        self.embedder = SentenceTransformer("all-MiniLM-L6-v2")
 
         # Pre-compute document frequencies for IDF weighting
         with log_timing(logger, "Term statistics"):
