@@ -142,7 +142,7 @@ def pack_context(chunks, max_tokens=1600):
     num_packed = 0
 
     for i, chunk in enumerate(chunks):
-        block = f"\n[Chunk {i+1} | Source: {chunk['source']}]\n{chunk['text']}\n"
+        block = f"\n--- [Chunk {i+1} | Paper: {chunk['source']}] ---\n{chunk['text']}\n"
         block_tokens = estimate_tokens(block)
 
         if used_tokens + block_tokens > max_tokens:

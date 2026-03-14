@@ -104,11 +104,28 @@ def chunk_text(text, max_length=CHUNK_SIZE, overlap=CHUNK_OVERLAP,
             if len(para) > max_length:
                 start = 0
                 while start < len(para):
+                    # Find a good breakpoint (period, newline, or space)
                     end = start + max_length
-                    piece = para[start:end]
+                    if end < len(para):
+                        # Try to find a period followed by space
+                        split_idx = para.rfind(". ", start, end)
+                        if split_idx == -1 or split_idx < start + (max_length // 2):
+                            # Fallback to space
+                            split_idx = para.rfind(" ", start, end)
+                            
+                        if split_idx != -1 and split_idx > start:
+                            end = split_idx + 1 # Include the space/period
+                    
+                    piece = para[start:end].strip()
                     if len(piece) >= min_length:
                         chunks.append(piece)
+                        
+                    # Advance start, maintaining overlap but snapping to words
                     start = end - overlap
+                    if start > 0 and start < len(para):
+                        space_idx = para.find(" ", start)
+                        if space_idx != -1:
+                            start = space_idx + 1
                 current = ""
             else:
                 current = para

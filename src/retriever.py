@@ -67,9 +67,9 @@ class Retriever:
 
         scored.sort(key=lambda x: x[0], reverse=True)
 
-        return [chunk for score, chunk in scored]
+        return scored
 
-    def search(self, query, top_k=15, final_k=5):
+    def search(self, query, top_k=15, final_k=3, min_score=0.25, max_per_source=2):
         query_embedding = self.embedder.encode([query])
         query_embedding = np.array(query_embedding).astype("float32")
 
@@ -81,4 +81,27 @@ class Retriever:
 
         reranked = self.rerank(query, candidates)
 
-        return reranked[:final_k]
+        # Filter by relevance threshold and deduplicate by source
+        source_counts = {}
+        results = []
+
+        for score, chunk in reranked:
+            if score < min_score:
+                continue
+
+            source = chunk["source"]
+            source_counts[source] = source_counts.get(source, 0) + 1
+
+            if source_counts[source] > max_per_source:
+                continue
+
+            results.append(chunk)
+            if len(results) >= final_k:
+                break
+
+        logger.info(
+            f"Search: {len(candidates)} candidates -> "
+            f"{len(results)} results (min_score={min_score})"
+        )
+
+        return results
